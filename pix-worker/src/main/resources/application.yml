@@ -1,0 +1,56 @@
+server:
+  port: ${SERVER_PORT:8081}
+
+spring:
+  application:
+    name: pix-worker
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/pix}
+    username: ${SPRING_DATASOURCE_USERNAME:pix}
+    password: ${SPRING_DATASOURCE_PASSWORD:pix}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+  rabbitmq:
+    host: ${SPRING_RABBITMQ_HOST:localhost}
+    port: ${SPRING_RABBITMQ_PORT:5672}
+    username: ${SPRING_RABBITMQ_USERNAME:pix}
+    password: ${SPRING_RABBITMQ_PASSWORD:pix}
+    listener:
+      simple:
+        acknowledge-mode: auto
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: ${PARTNER_MAX_ATTEMPTS:3}
+          initial-interval: 1000ms
+          multiplier: 2.0
+          max-interval: 5000ms
+
+partner:
+  latency-ms: ${PARTNER_LATENCY_MS:2000}
+  failure-rate: ${PARTNER_FAILURE_RATE:0.2}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when_authorized
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+logging:
+  level:
+    root: INFO
+    com.pixplatform: INFO
