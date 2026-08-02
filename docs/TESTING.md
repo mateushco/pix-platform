@@ -10,6 +10,8 @@ docker compose up --build
 
 Aguarde API (`8080`) e worker (`8081`) responderem health.
 
+Documentação interativa da API: http://localhost:8080/swagger-ui.html
+
 ## Artefatos de teste
 
 | Arquivo | Uso |

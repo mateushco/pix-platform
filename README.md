@@ -40,6 +40,8 @@ docker compose up --build -d
 | Serviço | Endereço |
 |---------|----------|
 | API | http://localhost:8080 |
+| Swagger UI | http://localhost:8080/swagger-ui.html |
+| OpenAPI JSON | http://localhost:8080/v3/api-docs |
 | Worker (health e métricas) | http://localhost:8081 |
 | RabbitMQ Management | http://localhost:15672 (usuário e senha: `pix`) |
 | PostgreSQL | localhost:5432 (usuário, senha e banco: `pix`) |
