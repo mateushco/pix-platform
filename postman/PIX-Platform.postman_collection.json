@@ -1,0 +1,403 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "name": "PIX Platform",
+    "description": "Collection para validar a solução PIX assíncrona.\n\nOrdem sugerida:\n1. Health (API e Worker)\n2. Fluxo completo (criar + consultar até status terminal)\n3. Idempotência\n4. Validações e 404\n5. Métricas\n\nPré-requisito: `docker compose up --build`\n\nVariáveis da collection:\n- `apiUrl` (default http://localhost:8080)\n- `workerUrl` (default http://localhost:8081)\n- `transactionId` (gerado automaticamente no create)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "apiUrl", "value": "http://localhost:8080" },
+    { "key": "workerUrl", "value": "http://localhost:8081" },
+    { "key": "transactionId", "value": "tx-demo-001" }
+  ],
+  "item": [
+    {
+      "name": "01 - Health",
+      "item": [
+        {
+          "name": "API Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/actuator/health",
+            "description": "Esperado: HTTP 200 e status UP."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('API health 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('status UP', function () {",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Worker Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerUrl}}/actuator/health",
+            "description": "Esperado: HTTP 200 e status UP. Se falhar, confirme se o worker foi rebuildado com spring-boot-starter-web."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Worker health 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('status UP', function () {",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 - Fluxo completo PIX",
+      "item": [
+        {
+          "name": "Criar PIX (202)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "const id = 'tx-' + Date.now();",
+                  "pm.collectionVariables.set('transactionId', id);",
+                  "console.log('transactionId=', id);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 202 Accepted', function () {",
+                  "  pm.response.to.have.status(202);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('status PROCESSING', function () {",
+                  "  pm.expect(body.status).to.eql('PROCESSING');",
+                  "});",
+                  "pm.test('mesmo transactionId', function () {",
+                  "  pm.expect(body.transactionId).to.eql(pm.collectionVariables.get('transactionId'));",
+                  "});",
+                  "pm.test('createdAt presente', function () {",
+                  "  pm.expect(body.createdAt).to.be.ok;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transactionId\": \"{{transactionId}}\",\n  \"amount\": 150.75,\n  \"pixKey\": \"cliente@email.com\",\n  \"description\": \"Pagamento de fatura\"\n}"
+            },
+            "url": "{{apiUrl}}/pix",
+            "description": "Aceite assíncrono. Gera um transactionId único e espera 202 + PROCESSING."
+          }
+        },
+        {
+          "name": "Consultar status (atual)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('status conhecido', function () {",
+                  "  pm.expect(['PROCESSING', 'COMPLETED', 'FAILED']).to.include(body.status);",
+                  "});",
+                  "console.log('status atual=', body.status);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/pix/{{transactionId}}",
+            "description": "Consulta imediata após o POST. Pode ainda estar PROCESSING."
+          }
+        },
+        {
+          "name": "Aguardar status terminal (poll)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// Pequena espera inicial para o worker (~2s + retries eventuais)",
+                  "setTimeout(function(){}, 2500);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const maxTries = 12;",
+                  "const delayMs = 2000;",
+                  "let tryCount = Number(pm.collectionVariables.get('pollTry') || 0);",
+                  "tryCount += 1;",
+                  "pm.collectionVariables.set('pollTry', String(tryCount));",
+                  "",
+                  "pm.test('Status 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const body = pm.response.json();",
+                  "const terminal = body.status === 'COMPLETED' || body.status === 'FAILED';",
+                  "console.log('poll #' + tryCount + ' status=' + body.status);",
+                  "",
+                  "if (!terminal && tryCount < maxTries) {",
+                  "  setTimeout(function () {}, delayMs);",
+                  "  postman.setNextRequest('Aguardar status terminal (poll)');",
+                  "} else {",
+                  "  pm.collectionVariables.set('pollTry', '0');",
+                  "  pm.test('Status terminal alcançado', function () {",
+                  "    pm.expect(terminal).to.eql(true);",
+                  "  });",
+                  "  postman.setNextRequest(null);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/pix/{{transactionId}}",
+            "description": "Use com Collection Runner ou clique repetidas vezes. No Runner, este request se auto-repete até COMPLETED/FAILED (até ~24s)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Idempotência",
+      "item": [
+        {
+          "name": "Criar PIX fixo",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "pm.collectionVariables.set('transactionId', 'tx-idempotency-demo');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('202 ou 200 (se já existir)', function () {",
+                  "  pm.expect([200, 202]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transactionId\": \"{{transactionId}}\",\n  \"amount\": 10.00,\n  \"pixKey\": \"idempotente@email.com\",\n  \"description\": \"Teste idempotencia\"\n}"
+            },
+            "url": "{{apiUrl}}/pix"
+          }
+        },
+        {
+          "name": "Replay mesmo transactionId (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200 OK no replay', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('mesmo id', function () {",
+                  "  pm.expect(pm.response.json().transactionId).to.eql('tx-idempotency-demo');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transactionId\": \"tx-idempotency-demo\",\n  \"amount\": 10.00,\n  \"pixKey\": \"idempotente@email.com\",\n  \"description\": \"Teste idempotencia\"\n}"
+            },
+            "url": "{{apiUrl}}/pix",
+            "description": "Segundo POST com o mesmo id deve retornar 200 e não reenfileirar."
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Erros e validação",
+      "item": [
+        {
+          "name": "Payload inválido (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 400', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('detalhes de validação', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.details).to.be.an('array').that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transactionId\": \"\",\n  \"amount\": -1,\n  \"pixKey\": \"\"\n}"
+            },
+            "url": "{{apiUrl}}/pix",
+            "description": "Valida Bean Validation (@NotBlank, @DecimalMin)."
+          }
+        },
+        {
+          "name": "Transação inexistente (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', function () {",
+                  "  pm.response.to.have.status(404);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/pix/tx-nao-existe-999",
+            "description": "Consulta de id inexistente."
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Métricas API",
+      "item": [
+        {
+          "name": "Lista de métricas (API)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/actuator/metrics",
+            "description": "Lista nomes de métricas disponíveis na API."
+          }
+        },
+        {
+          "name": "http.server.requests",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/actuator/metrics/http.server.requests",
+            "description": "Contadores de requests HTTP da API."
+          }
+        },
+        {
+          "name": "jvm.memory.used",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiUrl}}/actuator/metrics/jvm.memory.used"
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Métricas Worker",
+      "item": [
+        {
+          "name": "Lista de métricas (Worker)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerUrl}}/actuator/metrics"
+          }
+        },
+        {
+          "name": "pix.processing.completed",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerUrl}}/actuator/metrics/pix.processing.completed",
+            "description": "Quantidade de PIX concluídos com sucesso."
+          }
+        },
+        {
+          "name": "pix.processing.failed",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerUrl}}/actuator/metrics/pix.processing.failed",
+            "description": "Quantidade marcada como FAILED após DLQ."
+          }
+        },
+        {
+          "name": "pix.processing.skipped",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerUrl}}/actuator/metrics/pix.processing.skipped",
+            "description": "Mensagens ignoradas por já estarem em estado terminal (idempotência no consumo)."
+          }
+        },
+        {
+          "name": "pix.processing.duration",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{workerUrl}}/actuator/metrics/pix.processing.duration",
+            "description": "Timer do processamento no worker.\nCOUNT = execuções\nTOTAL_TIME = soma em segundos\nMAX = maior duração observada\nMédia aproximada = TOTAL_TIME / COUNT (deve ficar perto de ~2s por causa do mock)."
+          }
+        }
+      ]
+    }
+  ]
+}
